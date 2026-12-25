@@ -145,7 +145,9 @@ pub fn Graph.lu(mut g: Graph, x: Tensor) -> (Tensor, Vec<u64>) fails { Error } {
         }
     }
     let out: Vec<f32> = [real(v) for v in a]
-    (g.tensor(out, dims)?, move pivots)
+    let src = at(g, x)?
+    let needs = g.nodes[src].needs
+    (put(mut g, move out, move dims, .Lu { a: src }, needs), move pivots)
 }
 
 /// `lu_solve`: solves `A @ X = B` given the `(LU, pivots)` returned by `lu`.
@@ -180,7 +182,10 @@ pub fn Graph.lu_solve(mut g: Graph, b: Tensor, lu: Tensor, pivots: [u64]) -> Ten
         }
     }
     let out: Vec<f32> = [real(v) for v in x]
-    g.tensor(out, bd)?
+    let bi = at(g, b)?
+    let li = at(g, lu)?
+    let needs = g.nodes[bi].needs || g.nodes[li].needs
+    put(mut g, move out, move bd, .LuSolve { b: bi, lu: li, pivots: pivots.to_vec() }, needs)
 }
 
 // --- Special math & elementwise helpers ---

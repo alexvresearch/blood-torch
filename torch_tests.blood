@@ -547,3 +547,74 @@ test "aliases, nextafter, channel dropout, fractional pool and sort" {
         assert g.values(Flatten {}.forward(mut g, x)?)?.len() == 4
     }
 }
+
+fn factor_loss(kind: u64, data: [f32]) -> f64 fails { Error, blas.Error } {
+    provide { blas.Ref } {
+        let g = Graph.new(1)
+        let a = g.tensor(data, [2, 2], true)?
+        if kind == 0 {
+            let (q, r) = g.qr(a)?
+            return g.item(g.add(g.sum(q)?, g.sum(r)?)?)?
+        }
+        if kind == 1 {
+            let (u, s, vt) = g.svd(a)?
+            let us = g.add(g.sum(u)?, g.sum(s)?)?
+            return g.item(g.add(us, g.sum(vt)?)?)?
+        }
+        let (lu, piv) = g.lu(a)?
+        let b = g.tensor([1.0, 2.0], [2], true)?
+        return g.item(g.sum(g.lu_solve(b, lu, piv)?)?)?
+    }
+    0.0
+}
+
+test "qr, svd, lu solve and triangular solve carry gradients" {
+    provide { blas.Ref } {
+        let base: Vec<f32> = [4.0, 1.0, 1.0, 3.0]
+        let eps = 0.001
+        for kind in 0u64..3 {
+            let g = Graph.new(1)
+            let a = g.tensor(base, [2, 2], true)?
+            let loss = if kind == 0 {
+                let (q, r) = g.qr(a)?
+                g.add(g.sum(q)?, g.sum(r)?)?
+            } else if kind == 1 {
+                let (u, s, vt) = g.svd(a)?
+                g.add(g.add(g.sum(u)?, g.sum(s)?)?, g.sum(vt)?)?
+            } else {
+                let (lu, piv) = g.lu(a)?
+                let b = g.tensor([1.0, 2.0], [2], true)?
+                g.sum(g.lu_solve(b, lu, piv)?)?
+            }
+            g.backward(loss)?
+            let grad_opt = g.grad(a)?
+            assert grad_opt is .Some(_)
+            let .Some(grad) = grad_opt else { return }
+            for i in 0u64..4 {
+                let up: Vec<f32> = [v for v in base]
+                let dn: Vec<f32> = [v for v in base]
+                up[i] = up[i] + real(eps)
+                dn[i] = dn[i] - real(eps)
+                let num = (factor_loss(kind, up)? - factor_loss(kind, dn)?) / (2.0 * eps)
+                assert near(wide(grad[i]), num, 0.05)
+            }
+        }
+        let g = Graph.new(1)
+        let tri = g.tensor([2.0, 0.5, 0.0, 4.0], [2, 2], true)?
+        let rhs = g.tensor([1.0, 2.0], [2], true)?
+        let sol = g.triangular_solve(rhs, tri, true)?
+        g.backward(g.sum(sol)?)?
+        let gb_opt = g.grad(rhs)?
+        assert gb_opt is .Some(_)
+        let .Some(gb) = gb_opt else { return }
+        assert gb.len() == 2
+        let wide_img = g.tensor([1.0, 0.0, 2.0, 0.0, 1.0, 3.0], [2, 3], true)?
+        let (q, r) = g.qr(wide_img)?
+        assert g.allclose(g.matmul(q, r)?, wide_img, 1e-4, 1e-4)?
+        g.backward(g.sum(r)?)?
+        let gw_opt = g.grad(wide_img)?
+        assert gw_opt is .Some(_)
+        let .Some(gw) = gw_opt else { return }
+        assert gw.len() == 6
+    }
+}
